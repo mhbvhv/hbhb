@@ -1,360 +1,1331 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<title>Imperialism 1936 — Browser Edition</title>
-<style>
-  body {
-    margin:0; overflow:hidden; background:#0a0a1a; font-family:Georgia,serif;
-    color:#d0c080;
-  }
-  #ui {
-    position: absolute;
-    top: 0; left: 0; right: 0; bottom: 0;
-    pointer-events: none;
-  }
-  #topbar, #sidepanel, #bottombar {
-    pointer-events: auto;
-    background: rgba(12,10,6,0.88);
-    border: 1px solid #483814;
-    color: #d0c080;
-  }
-  #topbar {
-    height: 54px;
-    padding: 6px 12px;
-    display: flex;
-    align-items: center;
-    gap: 24px;
-    font-size: 15px;
-  }
-  #sidepanel {
-    position: absolute;
-    right: 0; top: 54px; bottom: 36px;
-    width: 260px;
-    padding: 12px;
-    overflow-y: auto;
-  }
-  #bottombar {
-    position: absolute;
-    bottom: 0; left: 0; right: 0;
-    height: 36px;
-    display: flex;
-    align-items: center;
-    padding: 0 12px;
-    font-size: 13px;
-    gap: 20px;
-  }
-  button {
-    background: #2a1a08;
-    color: #e0d070;
-    border: 1px solid #685020;
-    padding: 6px 12px;
-    cursor: pointer;
-  }
-  button:hover { background: #3a2810; }
-  .gold   { color: #e8d060; }
-  .green  { color: #80c060; }
-  .red    { color: #c04030; }
-  h3 { margin: 0.4em 0 0.2em; color: #a08040; font-size: 1.1em; }
-</style>
-</head>
-<body>
+"""
+IMPERIALISM 1936 — Hearts of Iron Legacy  (v4)
+================================================
+Single-file Pygame grand strategy game. No external assets required.
 
-<canvas id="c"></canvas>
-<div id="ui">
-  <div id="topbar">
-    <span id="date">3 Jan 1936 — Turn 1</span>
-    <span>Player: <span id="playerNation">—</span></span>
-    <span>PP: <span id="pp" class="gold">100</span> (+<span id="ppDay">2.0</span>/d)</span>
-    <span>Stability: <span id="stability">70%</span></span>
-    <span>Factories: <span id="factories">8c / 12m</span></span>
-    <span>VP: <span id="vp" class="gold">—</span></span>
-    <button id="nextTurn">Next Turn (Space)</button>
-  </div>
+NEW in v4:
+  • Satellite-style MapRenderer  — per-pixel terrain noise, semi-transparent
+    national colour overlays, deep-navy scan-line ocean, glowing white capital
+    stars, thick red international borders, country labels with drop-shadow.
+  • Political Power system       — daily gain (stability-scaled), National
+    Focus Tree (10 focuses per nation), Advisor appointments, PP Events,
+    VP milestone bonuses, ideology-alignment daily bonus.
+  • PP UI panel                  — shows current PP, +X/day, active advisors,
+    current focus progress bar.
 
-  <div id="sidepanel">
-    <h3>Selected Province</h3>
-    <div id="provName">— click map —</div>
-    <div>Owner: <span id="provOwner">—</span></div>
-    <div>Terrain: <span id="provTerrain">—</span></div>
-    <div>VP: <span id="provVP" class="gold">—</span></div>
-    <div>Compliance: <span id="provComp">100%</span></div>
+Run:   python imperialism_1936.py
+Deps:  pip install pygame
+"""
 
-    <h3>Political Power</h3>
-    <div>Focus: <span id="focusName">None active</span></div>
-    <div>Progress: <span id="focusProg">—</span></div>
+import pygame
+import pygame.gfxdraw
+import math, random, sys
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
 
-    <h3>Controls</h3>
-    <div>Mouse wheel → zoom</div>
-    <div>Drag → pan</div>
-    <div>1 = Political   2 = Resources</div>
-    <div>Space = Next turn</div>
-  </div>
+pygame.init()
+random.seed(1936)
 
-  <div id="bottombar">
-    Imperialism 1936 — very stripped-down browser version — 2025
-  </div>
-</div>
+# ─────────────────────────────────────────────────────────────────
+# CONSTANTS
+# ─────────────────────────────────────────────────────────────────
+SCREEN_W, SCREEN_H = 1280, 800
+MAP_W,  MAP_H      = 72, 36
+BASE_CELL          = 16
+FPS                = 60
 
-<script>
-// ────────────────────────────────────────────────
-//  Very simplified version — core map + interaction
-// ────────────────────────────────────────────────
+C_OCEAN_DEEP  = (6,  14, 32)
+C_OCEAN_MID   = (10, 20, 44)
+C_OCEAN_SCAN  = (4,  10, 22)
+C_UI_BG       = (16, 12,  8)
+C_UI_BORDER   = (72, 56, 24)
+C_UI_GOLD     = (196,162, 60)
+C_UI_TEXT     = (216,196,140)
+C_UI_DIM      = (100, 84, 44)
+C_WHITE       = (255,255,255)
+C_RED_BORDER  = (200, 40, 20)
+C_GREEN       = (60, 180, 60)
 
-const canvas = document.getElementById("c");
-const ctx    = canvas.getContext("2d");
-let cw, ch;
-
-// Country colors (same as your game)
-const NATION_COLOR = {
-  germany:   "#4a5e30",
-  soviets:   "#1e8c1e",
-  britain:   "#1e3ca0",
-  france:    "#2a50b6",
-  usa:       "#2846a0",
-  japan:     "#961e1e",
-  italy:     "#826414",
-  poland:    "#825a96",
-  spain:     "#8c3c28",
-  china:     "#643c14",
-  minor_benelux: "#326432",
-  // ... you can add the rest
-};
-
-// Very reduced province data (x,y are grid coords 0–71 × 0–35)
-const provinces = [
-  {id:1, x:21, y:7, name:"Berlin",      owner:"germany",   terrain:"urban",  vp:15},
-  {id:2, x:29, y:7, name:"Moscow",      owner:"soviets",   terrain:"urban",  vp:20},
-  {id:3, x:15, y:5, name:"London",      owner:"britain",   terrain:"urban",  vp:15},
-  {id:4, x:17, y:8, name:"Paris",       owner:"france",    terrain:"urban",  vp:12},
-  {id:5, x:6,  y:7, name:"New York",    owner:"usa",       terrain:"urban",  vp:18},
-  {id:6, x:41, y:8, name:"Tokyo",       owner:"japan",     terrain:"urban",  vp:18},
-  {id:7, x:25, y:7, name:"Warsaw",      owner:"poland",    terrain:"plains", vp:8},
-  // Add more if desired...
-];
-
-// Player setup
-let playerNation = "germany";
-let gameTurn     = 1;
-let gameYear     = 1936;
-let gameMonth    = 1;
-let gameDay      = 3;
-let pp           = 120;
-let ppPerDay     = 2.8;
-let stability    = 78;
-let civFactories = 9;
-let milFactories = 14;
-
-// Camera
-let camX   = 0;
-let camY   = 0;
-let zoom   = 1.0;
-let drag   = false;
-let dragSX = 0, dragSY = 0;
-let dragCX = 0, dragCY = 0;
-
-let selectedProv = null;
-let mapMode = "political"; // political / resources
-
-// ── resize ───────────────────────────────────────
-function resize() {
-  cw = canvas.width  = window.innerWidth;
-  ch = canvas.height = window.innerHeight;
+NATION_SOLID: Dict[str, Tuple[int,int,int]] = {
+    "germany":            (74,  94, 48),
+    "soviets":            (30, 140, 30),
+    "britain":            (30,  60,160),
+    "france":             (42,  80,182),
+    "usa":                (40,  70,160),
+    "japan":              (150, 30, 30),
+    "italy":              (130,100, 20),
+    "poland":             (130, 90,150),
+    "spain":              (140, 60, 40),
+    "china":              (100, 60, 20),
+    "minor_benelux":      (50, 100, 50),
+    "minor_scandinavia":  (50,  90, 80),
+    "minor_balkan":       (110, 80, 40),
+    "minor_austro":       (120,100, 30),
+    "minor_mideast":      (150,110, 40),
+    "minor_africa":       (160, 40, 30),
+    "minor_americas":     (35,  65,120),
+    "minor_asia":         (60, 100, 30),
 }
-window.addEventListener("resize", resize);
-resize();
+OVERLAY_ALPHA = 172
 
-// ── input ────────────────────────────────────────
-canvas.addEventListener("wheel", e => {
-  e.preventDefault();
-  const mx = e.offsetX;
-  const my = e.offsetY;
-  const factor = e.deltaY < 0 ? 1.15 : 1/1.15;
-  const oldZoom = zoom;
-  zoom = Math.max(0.4, Math.min(6, zoom * factor));
-
-  // zoom toward mouse
-  camX = mx - (mx - camX) * (zoom / oldZoom);
-  camY = my - (my - camY) * (zoom / oldZoom);
-});
-
-canvas.addEventListener("mousedown", e => {
-  if (e.button === 0) { // left → select
-    const mx = (e.offsetX - camX) / zoom;
-    const my = (e.offsetY - camY) / zoom;
-    const gx = Math.floor(mx / 16);
-    const gy = Math.floor(my / 16);
-
-    selectedProv = provinces.find(p => p.x === gx && p.y === gy) || null;
-    updateUI();
-  }
-  else if (e.button === 2) { // right → drag
-    drag = true;
-    dragSX = e.offsetX; dragSY = e.offsetY;
-    dragCX = camX;      dragCY = camY;
-  }
-});
-
-window.addEventListener("mousemove", e => {
-  if (!drag) return;
-  const dx = e.offsetX - dragSX;
-  const dy = e.offsetY - dragSY;
-  camX = dragCX + dx;
-  camY = dragCY + dy;
-});
-
-window.addEventListener("mouseup",   () => drag = false);
-window.addEventListener("mouseleave",() => drag = false);
-
-window.addEventListener("contextmenu", e => e.preventDefault());
-
-// keyboard
-window.addEventListener("keydown", e => {
-  if (e.code === "Space") {
-    e.preventDefault();
-    nextTurn();
-  }
-  else if (e.key === "1") { mapMode = "political";   draw(); }
-  else if (e.key === "2") { mapMode = "resources";  draw(); }
-});
-
-// ── logic ────────────────────────────────────────
-function nextTurn() {
-  gameTurn++;
-  gameDay += 7;
-  if (gameDay > 28) { gameDay = 3; gameMonth++; }
-  if (gameMonth > 12) { gameMonth = 1; gameYear++; }
-
-  // very simple PP gain
-  pp += ppPerDay * 7;
-  pp = Math.min(999, pp);
-
-  // random flavor
-  const flavors = [
-    "Rearmament accelerates…",
-    "Oil prices surge…",
-    "Naval exercises reported…",
-    "Intelligence leak exposed"
-  ];
-  if (Math.random() < 0.25) {
-    console.log(flavors[Math.floor(Math.random()*flavors.length)]);
-  }
-
-  updateUI();
-  draw();
+TERRAIN_SAT: Dict[str, List[Tuple[int,int,int]]] = {
+    "plains":   [(58, 88, 38),(44, 72, 28),(72,104, 50)],
+    "forest":   [(14, 58, 14),( 8, 42,  8),(20, 72, 20)],
+    "mountain": [(88, 78, 62),(68, 60, 48),(108, 92, 76)],
+    "urban":    [(96, 88, 78),(78, 70, 62),(112,104, 92)],
+    "coast":    [(28, 68, 78),(18, 52, 62),(38,  84, 94)],
+    "desert":   [(158,128,66),(138,110,50),(174,146, 82)],
+    "jungle":   [( 8, 52, 18),( 4, 38, 10),(14,  68, 24)],
+    "marsh":    [(38, 68, 48),(26, 52, 36),(48,  82, 58)],
 }
 
-function updateUI() {
-  document.getElementById("date").textContent =
-    `${gameDay} ${["","Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][gameMonth]} ${gameYear} — Turn ${gameTurn}`;
 
-  document.getElementById("playerNation").textContent = playerNation.toUpperCase();
-  document.getElementById("pp").textContent = Math.floor(pp);
-  document.getElementById("ppDay").textContent = ppPerDay.toFixed(1);
-  document.getElementById("stability").textContent = stability + "%";
-  document.getElementById("factories").textContent = `${civFactories}c / ${milFactories}m`;
-  document.getElementById("vp").textContent = "???"; // todo
+# ─────────────────────────────────────────────────────────────────
+# DATA CLASSES
+# ─────────────────────────────────────────────────────────────────
+@dataclass
+class Province:
+    id: int; x: int; y: int; name: str; owner: str
+    terrain: str; vp: int
+    resources: Dict[str,int] = field(default_factory=dict)
+    compliance: int = 100; fort: int = 0; core_owner: str = ""
+    def __post_init__(self):
+        if not self.core_owner: self.core_owner = self.owner
 
-  if (selectedProv) {
-    document.getElementById("provName").textContent   = selectedProv.name;
-    document.getElementById("provOwner").textContent  = selectedProv.owner;
-    document.getElementById("provTerrain").textContent= selectedProv.terrain;
-    document.getElementById("provVP").textContent     = selectedProv.vp;
-    document.getElementById("provComp").textContent   = "100%"; // todo
-  } else {
-    document.getElementById("provName").textContent = "(click a province)";
-  }
-}
+@dataclass
+class Advisor:
+    id: str; name: str; cost_pp: int; daily_pp: float; desc: str
 
-document.getElementById("nextTurn").onclick = nextTurn;
+@dataclass
+class Focus:
+    id: str; name: str; days: int; desc: str
+    pp_bonus: int = 0; stability_bonus: float = 0
+    war_support_bonus: float = 0; mil_fac_bonus: int = 0
+    civ_fac_bonus: int = 0; prereq: str = ""
 
-// ── drawing ──────────────────────────────────────
-const CELL = 16;
+@dataclass
+class Nation:
+    id: str; name: str; short: str
+    color: Tuple[int,int,int]; ideology: str
+    civ_fac: int; mil_fac: int; pp: float; manpower: float
+    stability: float; war_support: float
+    at_war: List[str]    = field(default_factory=list)
+    allies: List[str]    = field(default_factory=list)
+    is_player: bool      = False
+    techs: List[str]     = field(default_factory=list)
+    flavor: str = ""; brief: str = ""
+    daily_pp_bonus: float       = 0.0
+    active_advisors: List[str]  = field(default_factory=list)
+    completed_focuses: List[str]= field(default_factory=list)
+    current_focus_id: Optional[str] = None
+    focus_progress_days: int    = 0
+    total_vp_gained: int        = 0
+    pp_per_day: float           = 0.0
 
-function draw() {
-  ctx.fillStyle = "#0a1422";
-  ctx.fillRect(0,0,cw,ch);
 
-  // ocean scanlines
-  ctx.globalAlpha = 0.25;
-  for (let y = 0; y < ch; y += 7) {
-    ctx.fillStyle = "#041016";
-    ctx.fillRect(0, y, cw, 3);
-  }
-  ctx.globalAlpha = 1;
+# ─────────────────────────────────────────────────────────────────
+# FLAG RENDERER
+# ─────────────────────────────────────────────────────────────────
+class FlagRenderer:
+    @staticmethod
+    def _surf(w,h):
+        s=pygame.Surface((w,h),pygame.SRCALPHA); s.fill((0,0,0,0)); return s
+    @staticmethod
+    def _star(s,cx,cy,r,col):
+        pts=[]
+        for i in range(10):
+            a=math.radians(i*36-90); ri=r if i%2==0 else r*0.42
+            pts.append((cx+math.cos(a)*ri,cy+math.sin(a)*ri))
+        if len(pts)>=3: pygame.draw.polygon(s,col,[(int(x),int(y)) for x,y in pts])
 
-  ctx.save();
-  ctx.translate(camX, camY);
-  ctx.scale(zoom, zoom);
+    @classmethod
+    def germany(cls,w,h):
+        s=cls._surf(w,h); s.fill((180,20,20))
+        cx,cy=w//2,h//2; r=int(min(w,h)*0.28)
+        pygame.draw.circle(s,(240,240,240),(cx,cy),r)
+        tmp=cls._surf(w,h); sv=int(r*0.52); t=int(r*0.13)
+        pts=[(-t,-t),(-t,-sv),(t,-sv),(t,-t),(sv,-t),(sv,t),(t,t),(t,sv),(-t,sv),(-t,t),(-sv,t),(-sv,-t)]
+        pygame.draw.polygon(tmp,(10,10,10),[(cx+x,cy+y) for x,y in pts])
+        rot=pygame.transform.rotate(tmp,45)
+        s.blit(rot,((w-rot.get_width())//2,(h-rot.get_height())//2))
+        pygame.draw.rect(s,(60,60,60),(0,0,w,h),1); return s
 
-  // provinces
-  for (const p of provinces) {
-    const x = p.x * CELL;
-    const y = p.y * CELL;
+    @classmethod
+    def soviets(cls,w,h):
+        s=cls._surf(w,h); s.fill((180,20,20))
+        gold=(220,180,40); cx,cy=int(w*0.28),h//2; r=int(min(w,h)*0.3)
+        pygame.draw.rect(s,gold,(cx-int(r*.35),cy-int(r*.5),int(r*.12),int(r*.6)))
+        pygame.draw.rect(s,gold,(cx-int(r*.35),cy-int(r*.5),int(r*.6),int(r*.18)))
+        pygame.draw.arc(s,gold,(cx+int(r*.05),cy-int(r*.45),int(r*.65),int(r*.65)),
+                        math.radians(20),math.radians(200),max(2,int(r*.12)))
+        cls._star(s,cx+int(r*.1),cy-int(r*.55),int(r*.18),gold)
+        pygame.draw.rect(s,(60,60,60),(0,0,w,h),1); return s
 
-    // terrain color
-    let col;
-    switch(p.terrain) {
-      case "urban":   col = "#80705e"; break;
-      case "plains":  col = "#586028"; break;
-      case "forest":  col = "#0e3a0e"; break;
-      default:        col = "#5a6a3a";
-    }
-    ctx.fillStyle = col;
-    ctx.fillRect(x, y, CELL, CELL);
+    @classmethod
+    def britain(cls,w,h):
+        s=cls._surf(w,h); s.fill((0,40,130)); dw=max(2,h//7)
+        pygame.draw.line(s,(255,255,255),(0,0),(w,h),dw)
+        pygame.draw.line(s,(255,255,255),(w,0),(0,h),dw)
+        pygame.draw.line(s,(200,20,30),(0,0),(w,h),max(1,dw//2))
+        pygame.draw.line(s,(200,20,30),(w,0),(0,h),max(1,dw//2))
+        cw2=max(3,w//5); ch2=max(3,h//5)
+        pygame.draw.rect(s,(255,255,255),(0,h//2-ch2,w,ch2*2))
+        pygame.draw.rect(s,(255,255,255),(w//2-cw2,0,cw2*2,h))
+        rw=max(2,w//9); rh2=max(2,h//9)
+        pygame.draw.rect(s,(200,20,30),(0,h//2-rh2,w,rh2*2))
+        pygame.draw.rect(s,(200,20,30),(w//2-rw,0,rw*2,h))
+        pygame.draw.rect(s,(60,60,60),(0,0,w,h),1); return s
 
-    // political overlay
-    if (mapMode === "political") {
-      const ownerCol = NATION_COLOR[p.owner] || "#505050";
-      ctx.globalAlpha = 0.55;
-      ctx.fillStyle = ownerCol;
-      ctx.fillRect(x, y, CELL, CELL);
-      ctx.globalAlpha = 1;
-    }
+    @classmethod
+    def usa(cls,w,h):
+        s=cls._surf(w,h); sh2=max(1,h//13)
+        for i in range(13):
+            pygame.draw.rect(s,(180,20,20) if i%2==0 else (240,240,240),(0,i*sh2,w,sh2))
+        cw2=w*2//5; ch2=h*7//13
+        pygame.draw.rect(s,(0,40,130),(0,0,cw2,ch2))
+        for row in range(6):
+            for col in range(8):
+                cls._star(s,int(cw2*(col+0.6)/8),int(ch2*(row+0.6)/6),
+                          max(2,int(min(cw2,ch2)*0.055)),(255,255,255))
+        pygame.draw.rect(s,(60,60,60),(0,0,w,h),1); return s
 
-    // border
-    ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 1 / zoom;
-    ctx.strokeRect(x, y, CELL, CELL);
+    @classmethod
+    def japan(cls,w,h):
+        s=cls._surf(w,h); s.fill((240,240,240))
+        cx,cy=w//2,h//2; r=int(min(w,h)*0.28); rr=int(min(w,h)*0.48)
+        for i in range(16):
+            a=math.radians(i*22.5)
+            pygame.draw.line(s,(200,20,30),(cx+int(math.cos(a)*r),cy+int(math.sin(a)*r)),
+                             (cx+int(math.cos(a)*rr),cy+int(math.sin(a)*rr)),max(1,int(rr*0.06)))
+        pygame.draw.circle(s,(200,20,30),(cx,cy),r)
+        pygame.draw.rect(s,(60,60,60),(0,0,w,h),1); return s
 
-    // red international border (simplified — only right & bottom)
-    ctx.strokeStyle = "#c82010";
-    ctx.lineWidth = 2.5 / zoom;
-    ctx.beginPath();
-    ctx.moveTo(x+CELL, y);
-    ctx.lineTo(x+CELL, y+CELL);
-    ctx.moveTo(x, y+CELL);
-    ctx.lineTo(x+CELL, y+CELL);
-    ctx.stroke();
+    @classmethod
+    def italy(cls,w,h):
+        s=cls._surf(w,h); t=w//3
+        pygame.draw.rect(s,(0,120,50),(0,0,t,h))
+        pygame.draw.rect(s,(240,240,240),(t,0,t,h))
+        pygame.draw.rect(s,(200,20,30),(t*2,0,w-t*2,h))
+        bw=max(3,w//18)
+        pygame.draw.rect(s,(140,100,40),(w//2-bw//2,h//3,bw,h*2//3))
+        pygame.draw.polygon(s,(80,60,20),[(w//2,h//3),(w//2+w//10,h*5//12),(w//2,h//2)])
+        pygame.draw.rect(s,(60,60,60),(0,0,w,h),1); return s
 
-    // label
-    if (zoom > 1.8) {
-      ctx.font = "bold 11px Georgia";
-      ctx.fillStyle = "#fff8c8";
-      ctx.textAlign = "center";
-      ctx.fillText(p.name.slice(0,8), x+CELL/2, y+CELL/2+4);
-    }
-  }
+    @classmethod
+    def france(cls,w,h):
+        s=cls._surf(w,h); t=w//3
+        pygame.draw.rect(s,(0,50,160),(0,0,t,h))
+        pygame.draw.rect(s,(240,240,240),(t,0,t,h))
+        pygame.draw.rect(s,(200,20,30),(t*2,0,w-t*2,h))
+        pygame.draw.rect(s,(60,60,60),(0,0,w,h),1); return s
 
-  // highlight selected
-  if (selectedProv) {
-    const x = selectedProv.x * CELL;
-    const y = selectedProv.y * CELL;
-    ctx.strokeStyle = "#ffe878";
-    ctx.lineWidth = 3 / zoom;
-    ctx.strokeRect(x-1, y-1, CELL+2, CELL+2);
-  }
+    @classmethod
+    def generic(cls,w,h,col):
+        s=cls._surf(w,h); s.fill(col); cx,cy=w//2,h//2; r=min(w,h)//4
+        pygame.draw.circle(s,(200,180,120),(cx,cy),r,max(1,r//4))
+        pygame.draw.rect(s,(60,60,60),(0,0,w,h),1); return s
 
-  ctx.restore();
-}
+    @classmethod
+    def get(cls,nid,w,h,col=(80,80,80)):
+        d={"germany":cls.germany,"soviets":cls.soviets,"britain":cls.britain,
+           "usa":cls.usa,"japan":cls.japan,"italy":cls.italy,"france":cls.france}
+        fn=d.get(nid); return fn(w,h) if fn else cls.generic(w,h,col)
 
-draw();
-updateUI();
 
-// initial draw
-window.addEventListener("load", () => {
-  draw();
-});
-</script>
-</body>
-</html>
+# ─────────────────────────────────────────────────────────────────
+# NOISE
+# ─────────────────────────────────────────────────────────────────
+_NOISE=[random.random() for _ in range(1024)]
+def _n2(x,y):
+    ix=int(x*7+y*13)&1023; iy=int(x*11+y*5)&1023
+    return (_NOISE[ix]+_NOISE[iy])*0.5
+
+
+# ─────────────────────────────────────────────────────────────────
+# SATELLITE MAP RENDERER  (v4)
+# ─────────────────────────────────────────────────────────────────
+class MapRenderer:
+    """
+    Satellite-photo aesthetic matching the reference screenshot:
+      1. Ocean   — deep navy gradient + horizontal scan-lines
+      2. Terrain — per-pixel noise texture from TERRAIN_SAT palette
+      3. Overlay — semi-transparent national colour tint (SRCALPHA surface)
+      4. Borders — thin dark province + thick glowing red country borders
+      5. Stars   — white glowing polygons on high-VP provinces
+      6. Labels  — shadowed serif text at territory centroid
+      7. Divisions — HoI4-style counter chips
+      Camera: right-drag pan, scroll-wheel zoom.
+    """
+    def __init__(self,surface,provinces,nations):
+        self.surf=surface; self.provinces=provinces; self.nations=nations
+        self.cam_x=0.0; self.cam_y=0.0; self.zoom=1.0
+        self.selected=None
+        self.fnt_country=pygame.font.SysFont("georgia",14,bold=True)
+        self.fnt_counter=pygame.font.SysFont("couriernew",10,bold=True)
+        self.fnt_tiny   =pygame.font.SysFont("couriernew",9)
+        self._terrain_cache: Dict[int,pygame.Surface]={}
+        self._overlay_cache: Dict[str,pygame.Surface]={}
+        self._build_terrain()
+        self.divisions={
+            "germany":[{"x":21,"y":7,"cnt":19},{"x":23,"y":8,"cnt":5}],
+            "soviets":[{"x":29,"y":7,"cnt":12}],
+            "britain":[{"x":15,"y":5,"cnt":6}],
+            "france": [{"x":17,"y":8,"cnt":8}],
+            "usa":    [{"x":7, "y":8,"cnt":4}],
+            "japan":  [{"x":39,"y":8,"cnt":10}],
+            "poland": [{"x":25,"y":7,"cnt":5}],
+            "china":  [{"x":38,"y":9,"cnt":8}],
+        }
+
+    def _build_terrain(self):
+        """Pre-render per-province terrain tile at BASE_CELL size."""
+        TW=BASE_CELL+1; TH=BASE_CELL+1
+        for p in self.provinces:
+            s=pygame.Surface((TW,TH)); shades=TERRAIN_SAT.get(p.terrain,TERRAIN_SAT["plains"])
+            for py in range(TH):
+                for px in range(TW):
+                    n0=_n2(p.x*3+px*0.9,p.y*3+py*0.9)
+                    n1=_n2(p.x*7+px*1.5,p.y*7+py*1.5)
+                    n2=_n2(p.x*11+px*2.1,p.y*11+py*2.1)
+                    idx=int((n0*1.6+n1*0.4)*3)%3
+                    tc=shades[idx]; nv=int((n2-0.5)*36)
+                    s.set_at((px,py),(max(0,min(255,tc[0]+nv)),
+                                      max(0,min(255,tc[1]+nv)),
+                                      max(0,min(255,tc[2]+nv))))
+            self._terrain_cache[p.id]=s
+
+    def _overlay(self,nid,w,h):
+        key=f"{nid}_{w}_{h}"
+        if key not in self._overlay_cache:
+            sol=NATION_SOLID.get(nid,(80,80,80))
+            ov=pygame.Surface((w,h),pygame.SRCALPHA)
+            ov.fill((*sol,OVERLAY_ALPHA))
+            self._overlay_cache[key]=ov
+        return self._overlay_cache[key]
+
+    def w2s(self,gx,gy):
+        cp=BASE_CELL*self.zoom
+        return int(gx*cp-self.cam_x),int(gy*cp-self.cam_y)
+
+    def s2g(self,sx,sy):
+        cp=BASE_CELL*self.zoom
+        return int((sx+self.cam_x)/cp),int((sy+self.cam_y)/cp)
+
+    def cp(self): return max(2,int(BASE_CELL*self.zoom))
+
+    def scroll(self,dx,dy):
+        sw,sh=self.surf.get_size()
+        mx=MAP_W*BASE_CELL*self.zoom-sw*0.3
+        my=MAP_H*BASE_CELL*self.zoom-sh*0.3
+        self.cam_x=max(0.0,min(mx,self.cam_x+dx))
+        self.cam_y=max(0.0,min(my,self.cam_y+dy))
+
+    def zoom_at(self,mx,my,fac):
+        old=self.zoom; self.zoom=max(0.35,min(5.0,self.zoom*fac))
+        self.cam_x=(self.cam_x+mx)*(self.zoom/old)-mx
+        self.cam_y=(self.cam_y+my)*(self.zoom/old)-my
+
+    def pick(self,sx,sy):
+        gx,gy=self.s2g(sx,sy); best=None; bd=3
+        for p in self.provinces:
+            d=abs(p.x-gx)+abs(p.y-gy)
+            if d<bd: bd=d; best=p
+        return best
+
+    def draw(self,view,player_nation):
+        sw,sh=self.surf.get_size(); cp=self.cp()
+
+        # ── 1. Ocean gradient + scan-lines
+        for y in range(0,sh,2):
+            t=y/sh
+            r=int(C_OCEAN_DEEP[0]+(C_OCEAN_MID[0]-C_OCEAN_DEEP[0])*t)
+            g=int(C_OCEAN_DEEP[1]+(C_OCEAN_MID[1]-C_OCEAN_DEEP[1])*t)
+            b=int(C_OCEAN_DEEP[2]+(C_OCEAN_MID[2]-C_OCEAN_DEEP[2])*t)
+            pygame.draw.line(self.surf,(r,g,b),(0,y),(sw,y),2)
+        scan=pygame.Surface((sw,3),pygame.SRCALPHA); scan.fill((*C_OCEAN_SCAN,85))
+        for y in range(0,sh,7): self.surf.blit(scan,(0,y))
+
+        # Build owner map for border detection
+        owner_at={(p.x,p.y):p.owner for p in self.provinces}
+
+        # ── 2. Provinces
+        for p in self.provinces:
+            sx2,sy2=self.w2s(p.x,p.y); tw=cp+1; th=cp+1
+            if sx2>sw+tw or sy2>sh+th or sx2+tw<0 or sy2+th<0: continue
+
+            # 2a. Terrain texture
+            tile=self._terrain_cache.get(p.id)
+            if tile:
+                if cp!=BASE_CELL: tile=pygame.transform.scale(tile,(tw,th))
+                self.surf.blit(tile,(sx2,sy2))
+            else:
+                pygame.draw.rect(self.surf,TERRAIN_SAT.get(p.terrain,TERRAIN_SAT["plains"])[0],(sx2,sy2,tw,th))
+
+            # 2b. National colour overlay
+            if view=="political":
+                if p.compliance<75:
+                    dk=pygame.Surface((tw,th),pygame.SRCALPHA)
+                    dk.fill((0,0,0,int((75-p.compliance)*2.4)))
+                    self.surf.blit(dk,(sx2,sy2))
+                self.surf.blit(self._overlay(p.owner,tw,th),(sx2,sy2))
+            elif view=="resources":
+                res=p.resources
+                rcol=None
+                if   res.get("oil",0)>3:     rcol=(200,160,20,155)
+                elif res.get("steel",0)>3:   rcol=(100,120,160,155)
+                elif res.get("coal",0)>3:    rcol=(60,60,80,145)
+                elif res.get("rubber",0)>2:  rcol=(20,130,40,145)
+                elif res.get("tungsten",0)>1:rcol=(150,100,30,145)
+                if rcol:
+                    ov2=pygame.Surface((tw,th),pygame.SRCALPHA); ov2.fill(rcol)
+                    self.surf.blit(ov2,(sx2,sy2))
+
+            # 2c. Province border (thin dark)
+            pygame.draw.rect(self.surf,(0,0,0),(sx2,sy2,tw,th),max(1,cp//18))
+
+            # 2d. International borders (thick red) — check 4 neighbours
+            if view=="political" and cp>=6:
+                own=p.owner; bw=max(1,cp//6)
+                for (nx,ny),edge in [((p.x+1,p.y),"r"),((p.x,p.y+1),"b"),
+                                      ((p.x-1,p.y),"l"),((p.x,p.y-1),"t")]:
+                    nb=owner_at.get((nx,ny))
+                    if nb and nb!=own:
+                        if edge=="r": pygame.draw.rect(self.surf,C_RED_BORDER,(sx2+tw-bw,sy2,bw,th))
+                        elif edge=="b": pygame.draw.rect(self.surf,C_RED_BORDER,(sx2,sy2+th-bw,tw,bw))
+                        elif edge=="l": pygame.draw.rect(self.surf,C_RED_BORDER,(sx2,sy2,bw,th))
+                        elif edge=="t": pygame.draw.rect(self.surf,C_RED_BORDER,(sx2,sy2,tw,bw))
+
+            # 2e. At-war pulse border
+            n=self.nations.get(p.owner)
+            if n and n.at_war:
+                pygame.draw.rect(self.surf,(200,40,20),(sx2,sy2,tw,th),max(1,cp//10))
+
+            # 2f. Selected — golden glow
+            if self.selected and self.selected.id==p.id:
+                glow=pygame.Surface((tw,th),pygame.SRCALPHA); glow.fill((255,240,100,38))
+                self.surf.blit(glow,(sx2,sy2))
+                pygame.draw.rect(self.surf,(255,240,120),(sx2,sy2,tw,th),max(2,cp//8))
+
+            # 2g. Capital star (white, glowing)
+            if p.vp>=10 and cp>=6:
+                cx2=sx2+tw//2; cy2=sy2+th//2; sr=max(3,cp//3)
+                if cp>=10:
+                    gs2=pygame.Surface((sr*4,sr*4),pygame.SRCALPHA)
+                    pygame.draw.circle(gs2,(255,255,200,55),(sr*2,sr*2),sr*2)
+                    self.surf.blit(gs2,(cx2-sr*2,cy2-sr*2))
+                pts=[]
+                for i in range(10):
+                    a=math.radians(i*36-90); ri=sr if i%2==0 else sr*0.40
+                    pts.append((int(cx2+math.cos(a)*ri),int(cy2+math.sin(a)*ri)))
+                pygame.draw.polygon(self.surf,C_WHITE,pts)
+
+            # 2h. Fort indicator
+            if p.fort>0:
+                pygame.draw.rect(self.surf,(200,170,100),(sx2+tw-3,sy2,3,th))
+
+        # ── 3. Country labels
+        if view=="political" and cp>=8: self._draw_labels(sw,sh)
+
+        # ── 4. Division chips
+        if cp>=10: self._draw_divisions(player_nation,sw,sh)
+
+    def _draw_labels(self,sw,sh):
+        major={"germany","soviets","britain","france","usa","japan","italy","poland","china","spain"}
+        cents={}
+        for p in self.provinces:
+            if p.owner not in major: continue
+            if p.owner not in cents: cents[p.owner]=[0.0,0.0,0]
+            cents[p.owner][0]+=p.x; cents[p.owner][1]+=p.y; cents[p.owner][2]+=1
+        for nid,(sx_s,sy_s,cnt) in cents.items():
+            if cnt<2: continue
+            n=self.nations.get(nid)
+            if not n: continue
+            sx2,sy2=self.w2s(sx_s/cnt+0.5,sy_s/cnt+0.5)
+            if sx2<-60 or sx2>sw+60 or sy2<-20 or sy2>sh+20: continue
+            label=n.name.upper(); fs=max(8,min(17,int(cnt*0.7)))
+            try: fnt=pygame.font.SysFont("georgia",fs,bold=True)
+            except: fnt=self.fnt_country
+            tw2,_=fnt.size(label)
+            shadow=fnt.render(label,True,(0,0,0))
+            self.surf.blit(shadow,(sx2-tw2//2+1,sy2+1))
+            self.surf.blit(shadow,(sx2-tw2//2-1,sy2+1))
+            txt=fnt.render(label,True,(255,248,200))
+            self.surf.blit(txt,(sx2-tw2//2,sy2))
+
+    def _draw_divisions(self,player_nation,sw,sh):
+        cp=self.cp(); bw=max(18,int(cp*1.4)); bh=max(13,cp)
+        for nid,divs in self.divisions.items():
+            n=self.nations.get(nid)
+            if not n: continue
+            sol=NATION_SOLID.get(nid,(80,80,80))
+            bord=C_UI_GOLD if nid==player_nation else (140,120,70)
+            dark=tuple(max(0,c-30) for c in sol)
+            for d in divs:
+                sx2,sy2=self.w2s(d["x"],d["y"])
+                if sx2<-bw or sx2>sw or sy2<-bh or sy2>sh: continue
+                body=pygame.Rect(sx2,sy2-bh,bw,bh)
+                pygame.draw.rect(self.surf,dark,body)
+                pygame.draw.rect(self.surf,sol,body)
+                top=pygame.Surface((bw,bh//2),pygame.SRCALPHA); top.fill((255,255,255,48))
+                self.surf.blit(top,(sx2,sy2-bh))
+                pygame.draw.rect(self.surf,bord,body,2 if nid==player_nation else 1)
+                pygame.draw.line(self.surf,(255,255,255),(sx2+2,sy2-bh+2),(sx2+bw-2,sy2-2),1)
+                pygame.draw.line(self.surf,(255,255,255),(sx2+bw-2,sy2-bh+2),(sx2+2,sy2-2),1)
+                ct=self.fnt_counter.render(str(d["cnt"]),True,(255,255,255))
+                self.surf.blit(ct,(sx2+bw//2-ct.get_width()//2,sy2-bh//2-ct.get_height()//2))
+                pts=[(sx2+bw//2-4,sy2),(sx2+bw//2+4,sy2),(sx2+bw//2,sy2+6)]
+                pygame.draw.polygon(self.surf,bord,pts)
+
+
+# ─────────────────────────────────────────────────────────────────
+# PROVINCE DATABASE
+# ─────────────────────────────────────────────────────────────────
+def build_provinces():
+    pl=[]; pid=0
+    def P(x,y,name,owner,terrain,vp,res=None):
+        nonlocal pid
+        pl.append(Province(id=pid,x=x,y=y,name=name,owner=owner,
+                            terrain=terrain,vp=vp,resources=res or {})); pid+=1
+    # British Isles
+    P(13,5,"Scotland","britain","forest",3,{"coal":2})
+    P(14,5,"N.England","britain","plains",4,{"coal":3})
+    P(15,5,"London","britain","urban",15,{"steel":2,"aluminum":1})
+    P(16,6,"S.England","britain","plains",4,{"food":2})
+    P(13,6,"Wales","britain","forest",2,{"coal":3})
+    P(12,6,"Ireland","britain","plains",2,{"food":2})
+    # France
+    P(17,8,"Paris","france","urban",12,{"steel":2,"aluminum":2})
+    P(16,8,"Normandy","france","plains",4,{"food":2})
+    P(17,9,"Lyon","france","plains",5,{"steel":1})
+    P(16,10,"Bordeaux","france","plains",4,{"food":3})
+    P(18,9,"Champagne","france","plains",3,{"coal":2})
+    P(18,10,"Provence","france","coast",5,{"food":2})
+    P(19,14,"Algeria","france","desert",3,{"oil":1})
+    P(39,15,"Indochina","france","jungle",4,{"rubber":3})
+    # Germany
+    P(20,7,"Hamburg","germany","urban",8,{"steel":3})
+    P(21,7,"Berlin","germany","urban",15,{"coal":4,"steel":6})
+    P(22,7,"Dresden","germany","plains",6,{"coal":3})
+    P(21,8,"Ruhr","germany","urban",14,{"coal":8,"steel":6})
+    P(23,7,"Prussia","germany","plains",5,{"coal":2})
+    P(22,8,"Bavaria","germany","forest",5,{"aluminum":2})
+    P(23,8,"Silesia","germany","plains",6,{"coal":4,"steel":3})
+    P(20,8,"Rhineland","germany","plains",6,{"coal":3,"steel":2})
+    P(21,6,"Schleswig","germany","coast",3,{"food":1})
+    P(22,9,"Vienna","germany","urban",7,{"steel":2})
+    # Benelux
+    P(19,7,"Brussels","minor_benelux","urban",6,{"coal":2,"steel":2})
+    P(19,6,"Amsterdam","minor_benelux","plains",5,{"food":2})
+    # Scandinavia
+    P(20,5,"Copenhagen","minor_scandinavia","coast",4,{"food":2})
+    P(21,5,"Oslo","minor_scandinavia","forest",5,{"aluminum":3})
+    P(22,5,"Stockholm","minor_scandinavia","forest",6,{"steel":5,"tungsten":2})
+    P(23,5,"Helsinki","minor_scandinavia","forest",3,{"food":1})
+    # Poland
+    P(25,7,"Warsaw","poland","plains",8,{"coal":3,"steel":2})
+    P(26,6,"Danzig","poland","coast",5,{"coal":2})
+    P(26,7,"Lodz","poland","plains",4,{"coal":2})
+    P(26,8,"Krakow","poland","plains",5,{"coal":3})
+    # Spain
+    P(17,11,"Madrid","spain","urban",8,{"tungsten":3})
+    P(18,11,"Barcelona","spain","urban",7,{"steel":1})
+    P(16,12,"Lisbon","spain","coast",5,{"tungsten":4})
+    P(19,12,"Seville","spain","plains",4,{"food":3})
+    # Italy
+    P(21,10,"Rome","italy","urban",10,{"aluminum":2})
+    P(21,9,"Milan","italy","urban",9,{"steel":2,"aluminum":1})
+    P(22,11,"Naples","italy","plains",6,{"food":2})
+    P(23,10,"Venice","italy","coast",5,{"aluminum":1})
+    P(23,14,"Libya","italy","desert",2,{"oil":2})
+    P(25,16,"Ethiopia","italy","mountain",3,{"food":2})
+    # Balkans
+    P(24,10,"Zagreb","minor_balkan","plains",4,{"coal":1})
+    P(25,11,"Belgrade","minor_balkan","plains",5,{"coal":1})
+    P(25,12,"Athens","minor_balkan","coast",5,{"food":1})
+    P(26,10,"Budapest","minor_austro","plains",6,{"oil":1})
+    P(27,10,"Bucharest","minor_balkan","plains",5,{"oil":4})
+    P(28,10,"Sofia","minor_balkan","plains",3,{"food":2})
+    P(29,11,"Istanbul","minor_balkan","urban",8,{"coal":1})
+    P(30,11,"Ankara","minor_balkan","plains",5,{"coal":2})
+    # Soviet Union
+    P(28,6,"Leningrad","soviets","urban",12,{"steel":4,"coal":2})
+    P(29,7,"Moscow","soviets","urban",20,{"steel":6,"coal":4})
+    P(30,6,"Archangel","soviets","forest",2,{"food":1})
+    P(31,7,"Kazan","soviets","plains",5,{"oil":2})
+    P(28,8,"Minsk","soviets","forest",4,{"food":2})
+    P(28,9,"Kiev","soviets","plains",8,{"food":5,"coal":2})
+    P(30,8,"Kharkov","soviets","plains",6,{"coal":3,"steel":3})
+    P(30,10,"Stalingrad","soviets","plains",7,{"oil":2,"steel":2})
+    P(31,10,"Baku","soviets","coast",9,{"oil":8})
+    P(32,8,"Urals","soviets","mountain",6,{"steel":5,"tungsten":2})
+    P(33,7,"W.Siberia","soviets","forest",3,{"coal":3})
+    P(35,7,"C.Siberia","soviets","forest",2,{"coal":2})
+    P(37,7,"E.Siberia","soviets","forest",2,{"tungsten":1})
+    P(39,8,"Vladivostok","soviets","coast",5,{"coal":2})
+    P(32,10,"Kazakh","soviets","plains",3,{"coal":2})
+    P(29,9,"Odessa","soviets","coast",5,{"food":3})
+    P(30,9,"Dnepropetrovsk","soviets","urban",5,{"steel":3,"coal":2})
+    # Middle East
+    P(31,12,"Iraq","minor_mideast","desert",5,{"oil":7})
+    P(32,12,"Saudi Arabia","minor_mideast","desert",5,{"oil":10})
+    P(33,12,"Persia","minor_mideast","desert",6,{"oil":8})
+    P(31,11,"Palestine","britain","plains",4,{"oil":1})
+    P(30,12,"Syria","minor_mideast","plains",3,{"oil":1})
+    P(29,12,"Trans-Jordan","britain","desert",2,{"oil":1})
+    # Africa
+    P(24,14,"Egypt","minor_africa","desert",6,{"food":2,"oil":1})
+    P(25,15,"Sudan","minor_africa","plains",3,{"food":2})
+    P(20,16,"W.Africa","minor_africa","jungle",4,{"oil":3,"rubber":1})
+    P(22,16,"C.Africa","minor_africa","jungle",3,{"rubber":2})
+    P(24,17,"E.Africa","minor_africa","jungle",4,{"food":2})
+    P(22,20,"Rhodesia","minor_africa","plains",3,{"steel":1,"coal":2})
+    P(23,21,"S.Africa","minor_africa","plains",7,{"steel":2,"coal":4,"tungsten":1})
+    P(22,18,"Congo","minor_africa","jungle",3,{"rubber":3})
+    P(21,19,"Angola","minor_africa","desert",2,{"oil":2})
+    P(25,19,"Mozambique","minor_africa","plains",2,{"food":2})
+    P(18,14,"Morocco","minor_africa","desert",3,{"food":1})
+    # South Asia (British India)
+    P(35,11,"Delhi","britain","plains",7,{"coal":3,"steel":2})
+    P(36,12,"Calcutta","britain","plains",6,{"food":4})
+    P(35,13,"Bombay","britain","coast",6,{"food":2,"rubber":1})
+    P(36,14,"Madras","britain","coast",5,{"food":2})
+    P(37,12,"Burma","britain","jungle",3,{"rubber":2})
+    P(37,13,"Malaya","britain","jungle",4,{"rubber":4})
+    P(38,14,"Singapore","britain","urban",8,{"rubber":1})
+    # Japan
+    P(41,8,"Tokyo","japan","urban",18,{"steel":4,"coal":2})
+    P(42,8,"Osaka","japan","urban",10,{"steel":3})
+    P(41,9,"Kyushu","japan","plains",6,{"coal":3})
+    P(40,7,"Seoul","japan","plains",5,{"steel":2,"coal":2})
+    P(39,8,"Manchuria","japan","plains",8,{"coal":4,"steel":3})
+    P(40,8,"Harbin","japan","forest",5,{"coal":3})
+    P(42,10,"Taiwan","japan","jungle",4,{"food":2,"rubber":1})
+    # China
+    P(38,9,"Beijing","china","urban",12,{"coal":5,"steel":4})
+    P(39,10,"Shanghai","china","urban",10,{"steel":2})
+    P(38,11,"Nanjing","china","plains",7,{"food":3})
+    P(37,11,"Wuhan","china","plains",6,{"coal":3,"steel":2})
+    P(39,12,"Guangzhou","china","coast",8,{"food":2,"rubber":1})
+    P(36,10,"Chongqing","china","mountain",5,{"tungsten":3})
+    P(36,11,"Sichuan","china","mountain",4,{"tungsten":2})
+    # SE Asia
+    P(38,15,"Thailand","minor_asia","jungle",4,{"rubber":2})
+    P(40,17,"E.Indies","minor_asia","jungle",5,{"oil":5,"rubber":5})
+    P(41,17,"Borneo","minor_asia","jungle",3,{"oil":4,"rubber":2})
+    P(42,15,"Philippines","minor_asia","jungle",3,{"food":2,"rubber":1})
+    # North America
+    P(6,7,"New York","usa","urban",18,{"steel":3,"coal":2})
+    P(5,7,"New England","usa","urban",8,{"steel":2,"aluminum":2})
+    P(7,7,"Mid-Atlantic","usa","plains",8,{"coal":3,"steel":2})
+    P(7,8,"Midwest","usa","plains",10,{"food":5,"coal":4,"steel":3})
+    P(6,8,"Great Lakes","usa","urban",12,{"steel":6,"coal":5})
+    P(9,9,"Texas","usa","plains",8,{"oil":8,"food":2})
+    P(3,8,"Pacific Coast","usa","urban",10,{"aluminum":3,"oil":2})
+    P(8,8,"Southeast","usa","plains",6,{"food":3})
+    P(8,9,"Deep South","usa","plains",7,{"oil":3,"food":3})
+    P(5,9,"Great Plains","usa","plains",5,{"food":5,"coal":1})
+    P(3,5,"Alaska","usa","mountain",3,{"oil":2})
+    P(4,5,"Canada W","britain","forest",4,{"coal":2,"steel":1})
+    P(5,6,"Canada C","britain","plains",4,{"food":3,"coal":2})
+    P(6,5,"Canada E","britain","forest",5,{"steel":2,"aluminum":3})
+    # Central & South America
+    P(10,10,"Mexico","minor_americas","plains",5,{"oil":3})
+    P(9,12,"Venezuela","minor_americas","jungle",5,{"oil":7,"rubber":2})
+    P(10,13,"Colombia","minor_americas","jungle",4,{"oil":2,"rubber":2})
+    P(10,14,"Brazil N","minor_americas","jungle",4,{"rubber":3})
+    P(11,15,"Brazil S","minor_americas","jungle",5,{"food":2,"rubber":2})
+    P(10,16,"Buenos Aires","minor_americas","plains",10,{"food":6,"steel":1})
+    P(10,17,"Chile","minor_americas","mountain",4,{"tungsten":2})
+    # Oceania
+    P(46,21,"W.Australia","britain","desert",3,{"steel":2,"tungsten":1})
+    P(49,21,"NSW","britain","plains",8,{"coal":4,"steel":2})
+    P(49,22,"Victoria","britain","urban",7,{"steel":2,"food":2})
+    P(47,19,"N.Territory","britain","desert",2,{"oil":1})
+    P(51,19,"Queensland","britain","plains",5,{"food":2,"coal":2})
+    return pl
+
+
+# ─────────────────────────────────────────────────────────────────
+# PP SYSTEM — ADVISORS + FOCUS TREES + EVENTS
+# ─────────────────────────────────────────────────────────────────
+ALL_ADVISORS=[
+    Advisor("eco_minister","Economic Minister",     80, 0.8,"+0.8 PP/day, economic focus bonus"),
+    Advisor("mil_staff",   "Military Staff Chief", 100, 0.6,"+0.6 PP/day, faster divisions"),
+    Advisor("propagandist","Chief Propagandist",    60, 1.0,"+1.0 PP/day, +5 War Support"),
+    Advisor("diplomat",    "State Diplomat",        50, 0.5,"+0.5 PP/day, trade bonuses"),
+    Advisor("industrialist","Arms Industrialist",  120, 0.7,"+0.7 PP/day, +1 Mil Fac bonus"),
+    Advisor("economist",   "Keynesian Economist",   70, 0.9,"+0.9 PP/day, +5% Stability"),
+]
+
+def build_focus_tree(ideology):
+    if ideology=="Fascist":
+        return [
+            Focus("rearm",      "Aggressive Rearmament", 35,"Tripling military spending.",    pp_bonus=20,mil_fac_bonus=1),
+            Focus("propaganda", "National Propaganda",   28,"Rallying the people.",           pp_bonus=25,war_support_bonus=10,prereq="rearm"),
+            Focus("autarky",    "Four Year Plan",        42,"Self-sufficiency.",              pp_bonus=15,civ_fac_bonus=1,prereq="rearm"),
+            Focus("lebensraum", "Living Space Doctrine", 35,"Justify expansion.",             pp_bonus=18,war_support_bonus=15,prereq="propaganda"),
+            Focus("axis_pact",  "Axis Pact",             28,"Forge the Axis.",               pp_bonus=22,stability_bonus=5,prereq="propaganda"),
+            Focus("blitzkrieg", "Blitzkrieg Doctrine",   35,"Combined-arms mastery.",        pp_bonus=20,mil_fac_bonus=1,prereq="lebensraum"),
+            Focus("navy_exp",   "Naval Expansion",       42,"U-Boats and surface raiders.",  pp_bonus=18,civ_fac_bonus=1,prereq="axis_pact"),
+            Focus("air_force",  "Luftwaffe Priority",    28,"Strategic bombing.",             pp_bonus=22,mil_fac_bonus=2,prereq="blitzkrieg"),
+            Focus("total_war",  "Total Mobilisation",    35,"Every citizen serves.",         pp_bonus=30,war_support_bonus=20,prereq="blitzkrieg"),
+            Focus("new_order",  "New World Order",       42,"Reshape the world.",            pp_bonus=40,stability_bonus=10,prereq="total_war"),
+        ]
+    elif ideology=="Communist":
+        return [
+            Focus("five_year",  "Third Five Year Plan",  42,"Massive state investment.",    pp_bonus=20,civ_fac_bonus=2),
+            Focus("purge_end",  "End of Purges",         28,"Rehabilitate the officer corps.",pp_bonus=25,mil_fac_bonus=1,prereq="five_year"),
+            Focus("collectiv",  "Collectivisation",      35,"Maximise food output.",         pp_bonus=18,stability_bonus=5,prereq="five_year"),
+            Focus("comintern",  "Comintern Expansion",   28,"Spread communism.",             pp_bonus=22,prereq="purge_end"),
+            Focus("t34_dev",    "T-34 Development",      35,"The finest tank.",              pp_bonus=20,mil_fac_bonus=1,prereq="purge_end"),
+            Focus("deep_battle","Deep Battle Doctrine",  42,"Encirclement mastery.",         pp_bonus=18,mil_fac_bonus=2,prereq="t34_dev"),
+            Focus("gulag_ind",  "Industrial Gulag",      35,"Expand heavy industry.",        pp_bonus=15,civ_fac_bonus=2,prereq="collectiv"),
+            Focus("ussr_navy",  "Northern Fleet",        28,"Arctic projection.",            pp_bonus=20,civ_fac_bonus=1,prereq="comintern"),
+            Focus("mobilise",   "Mass Mobilisation",     35,"50M strong Red Army.",          pp_bonus=28,war_support_bonus=20,prereq="deep_battle"),
+            Focus("world_rev",  "World Revolution",      42,"Workers of the world unite.",   pp_bonus=40,stability_bonus=15,prereq="mobilise"),
+        ]
+    else:
+        return [
+            Focus("refit",      "Military Refit",        35,"Modernise equipment.",          pp_bonus=18,mil_fac_bonus=1),
+            Focus("new_deal",   "Economic Recovery",     42,"State investment.",             pp_bonus=22,civ_fac_bonus=2),
+            Focus("civil_lib",  "Civil Liberties Act",   28,"Boost stability.",              pp_bonus=25,stability_bonus=8,prereq="new_deal"),
+            Focus("trade_zone", "Trade Network",         35,"Secure resources.",             pp_bonus=20,prereq="new_deal"),
+            Focus("alliance",   "Democratic Solidarity", 28,"Build coalitions.",             pp_bonus=22,stability_bonus=5,prereq="civil_lib"),
+            Focus("heavy_ind",  "Heavy Industry Drive",  42,"Double steel output.",          pp_bonus=18,civ_fac_bonus=2,prereq="trade_zone"),
+            Focus("naval_power","Naval Supremacy",       35,"Rule the oceans.",              pp_bonus=20,civ_fac_bonus=1,prereq="alliance"),
+            Focus("air_doctrine","Air Force Doctrine",   28,"Strategic air power.",          pp_bonus=22,mil_fac_bonus=1,prereq="refit"),
+            Focus("war_ready",  "War Preparation",       35,"Full wartime economy.",         pp_bonus=28,war_support_bonus=25,prereq="air_doctrine"),
+            Focus("arsenal",    "Arsenal of Democracy",  42,"Supply the free world.",        pp_bonus=40,civ_fac_bonus=3,prereq="war_ready"),
+        ]
+
+def _ev_pp(n,pp,stab=0,ws=0,cf=0,mf=0):
+    n.pp=min(999,n.pp+pp); n.stability=max(0,min(100,n.stability+stab))
+    n.war_support=max(0,min(100,n.war_support+ws))
+    n.civ_fac=max(0,n.civ_fac+cf); n.mil_fac=max(0,n.mil_fac+mf)
+
+PP_EVENTS=[
+    {"title":"Suppress Opposition",
+     "body":"Security services report growing unrest. Crack down for political capital — or tolerate dissent.",
+     "accept_label":"Suppress  (+25 PP, -5 Stability)","decline_label":"Tolerate  (+5 PP, +3 Stability)",
+     "on_accept":lambda n:_ev_pp(n,25,stab=-5),"on_decline":lambda n:_ev_pp(n,5,stab=3)},
+    {"title":"Promote Industrialists",
+     "body":"Industrial magnates offer cooperation in exchange for policy influence.",
+     "accept_label":"Accept  (+20 PP, +2 Civ Fac)","decline_label":"Reject  (+10 PP)",
+     "on_accept":lambda n:_ev_pp(n,20,cf=2),"on_decline":lambda n:_ev_pp(n,10)},
+    {"title":"Political Rally",
+     "body":"A massive public rally is planned. Endorse it to rally the nation behind your leadership.",
+     "accept_label":"Endorse  (+30 PP, +10 War Support)","decline_label":"Cancel  (+8 PP)",
+     "on_accept":lambda n:_ev_pp(n,30,ws=10),"on_decline":lambda n:_ev_pp(n,8)},
+    {"title":"Foreign Loan",
+     "body":"A foreign bank offers a substantial loan. Accept the windfall or maintain independence.",
+     "accept_label":"Accept  (+18 PP, +1 Civ Fac)","decline_label":"Decline  (+6 PP)",
+     "on_accept":lambda n:_ev_pp(n,18,cf=1),"on_decline":lambda n:_ev_pp(n,6)},
+    {"title":"Military Scandal",
+     "body":"The press has leaked corruption allegations in procurement.",
+     "accept_label":"Cover Up  (+15 PP, -8 Stability)","decline_label":"Investigate  (+5 PP, +5 Stability)",
+     "on_accept":lambda n:_ev_pp(n,15,stab=-8),"on_decline":lambda n:_ev_pp(n,5,stab=5)},
+    {"title":"Trade Agreement",
+     "body":"A neutral nation proposes a lucrative trade deal.",
+     "accept_label":"Sign  (+20 PP)","decline_label":"Reject  (+5 PP)",
+     "on_accept":lambda n:_ev_pp(n,20),"on_decline":lambda n:_ev_pp(n,5)},
+    {"title":"Workers Petition",
+     "body":"Labour unions present demands for better conditions.",
+     "accept_label":"Meet demands  (+10 PP, +6 Stability)","decline_label":"Refuse  (+20 PP, -5 Stability)",
+     "on_accept":lambda n:_ev_pp(n,10,stab=6),"on_decline":lambda n:_ev_pp(n,20,stab=-5)},
+]
+
+
+# ─────────────────────────────────────────────────────────────────
+# NATION DATABASE
+# ─────────────────────────────────────────────────────────────────
+def build_nations():
+    raw=[
+        ("germany","German Reich","GER","Fascist",   9,14,100,2500,70,80,["italy"],
+         "The Wehrmacht rearms. Versailles is dust. Europe trembles.",
+         "Rising militaristic power. Seeks Lebensraum in the East."),
+        ("soviets","Soviet Union","SOV","Communist", 11,14, 80,4000,65,60,[],
+         "Five Year Plans forge steel. Purges weaken the officer corps.",
+         "Industrial giant awakening. Purges weaken officer corps."),
+        ("britain","United Kingdom","BRI","Democratic",10, 9,120,2000,80,50,["france"],
+         "Britannia rules the waves and an empire that spans the globe.",
+         "Global naval empire. Appeasement policy."),
+        ("france","France","FRA","Democratic", 7, 8, 70,1800,60,40,["britain"],
+         "Behind the Maginot Line, France feels secure. Complacency is the enemy.",
+         "Hiding behind static defences. Needs armoured reform."),
+        ("usa","United States","USA","Democratic",16, 8,150,3000,85,30,[],
+         "The sleeping giant. Unmatched industry — but isolationism keeps the sword sheathed.",
+         "Arsenal of Democracy. Low war support. Vast potential."),
+        ("japan","Empire of Japan","JPN","Fascist",  7,10, 90,2200,72,75,["germany"],
+         "Rising Sun over the Pacific. Manchuria secured. China next.",
+         "Naval power projecting into Pacific and East Asia."),
+        ("italy","Kingdom of Italy","ITA","Fascist", 5, 7, 80,1500,65,65,["germany"],
+         "Il Duce proclaims a new Roman Empire. Ethiopia conquered.",
+         "Junior Axis partner. Mediterranean ambitions."),
+    ]
+    nations={}
+    for (nid,name,short,ideo,cf,mf,pp,mp,st,ws,allies,flavor,brief) in raw:
+        col=NATION_SOLID.get(nid,(80,80,80))
+        nations[nid]=Nation(id=nid,name=name,short=short,color=col,ideology=ideo,
+                             civ_fac=cf,mil_fac=mf,pp=pp,manpower=mp,
+                             stability=st,war_support=ws,allies=allies,
+                             flavor=flavor,brief=brief)
+    minors=[
+        ("poland","Poland","POL","Nonaligned",3,5,60,800,60,50,["britain","france"],"Caught between giants."),
+        ("spain","Spain","SPA","Fascist",3,4,60,900,55,55,[],"Civil war aftermath."),
+        ("china","China","CHN","Nonaligned",4,6,60,5000,50,55,[],"Vast manpower, weak industry."),
+        ("minor_benelux","Low Countries","BNL","Democratic",3,2,50,400,70,30,["britain"],""),
+        ("minor_scandinavia","Scandinavia","SCN","Democratic",4,3,60,600,75,30,[],""),
+        ("minor_balkan","Balkans","BLK","Nonaligned",3,4,50,800,50,40,[],""),
+        ("minor_austro","Hungary","HUN","Nonaligned",3,4,60,700,55,45,[],""),
+        ("minor_mideast","Middle East","MDE","Nonaligned",2,3,40,500,40,35,[],""),
+        ("minor_africa","Africa","AFR","Nonaligned",1,2,30,400,45,30,[],""),
+        ("minor_americas","Americas","AMR","Nonaligned",2,2,40,600,55,25,[],""),
+        ("minor_asia","SE Asia","SEA","Nonaligned",2,2,30,500,45,30,[],""),
+    ]
+    for (nid,name,short,ideo,cf,mf,pp,mp,st,ws,allies,brief) in minors:
+        col=NATION_SOLID.get(nid,(80,80,80))
+        nations[nid]=Nation(id=nid,name=name,short=short,color=col,ideology=ideo,
+                             civ_fac=cf,mil_fac=mf,pp=pp,manpower=mp,
+                             stability=st,war_support=ws,allies=allies,brief=brief)
+    return nations
+
+
+# ─────────────────────────────────────────────────────────────────
+# GAME STATE
+# ─────────────────────────────────────────────────────────────────
+class GameState:
+    MONTHS=["","Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+    FLAVOR=[
+        ("📰 Rearmament accelerates — war industries boom across Europe","event"),
+        ("🛢 Oil prices surge — resource-poor nations feel the strain","event"),
+        ("⚓ Naval exercises in the North Atlantic raise tensions","event"),
+        ("🌾 Bumper harvest — food stockpiles replenished","win"),
+        ("📡 Intelligence leak: enemy order of battle exposed","war"),
+        ("✈ Air doctrine advances reshape tactical thinking","event"),
+        ("💰 Bond drives fund rapid military-industrial expansion","win"),
+        ("🔬 Research breakthrough — new technology applied!","win"),
+    ]
+
+    def __init__(self,player_nation):
+        self.provinces=build_provinces(); self.nations=build_nations()
+        self.player_nation=player_nation; self.nations[player_nation].is_player=True
+        self.focus_trees={nid:build_focus_tree(n.ideology) for nid,n in self.nations.items()}
+        self.turn=1; self.year=1936; self.month=1; self.day=3
+        self.log=[]; self.pending_event=None; self.danzig_done=False
+        self.pp_event_cooldown=0; self.map_view="political"
+        self._log("3 Jan 1936 — The world watches. History begins.","event")
+        self._log(f"You command the {self.nations[player_nation].name}.","event")
+        pn=self.nations[player_nation]; pn.pp_per_day=self._calc_pp_rate(pn)
+
+    def _log(self,msg,cls="default"):
+        self.log.insert(0,(msg,cls))
+        if len(self.log)>80: self.log.pop()
+
+    def get_vp(self,nid):  return sum(p.vp for p in self.provinces if p.owner==nid)
+    def get_pc(self,nid):  return sum(1 for p in self.provinces if p.owner==nid)
+    def get_res(self,nid):
+        r={}
+        for p in self.provinces:
+            if p.owner==nid:
+                for k,v in p.resources.items(): r[k]=r.get(k,0)+v
+        return r
+
+    def _calc_pp_rate(self,n):
+        return 2.0+(n.stability/100)*3.0+n.daily_pp_bonus
+
+    def change_owner(self,prov_id,new_nid,conquered=False):
+        p=next((x for x in self.provinces if x.id==prov_id),None)
+        if not p or p.owner==new_nid: return
+        old_nid=p.owner; old_n=self.nations.get(old_nid); new_n=self.nations.get(new_nid)
+        old_vp=self.get_vp(new_nid); p.owner=new_nid
+        p.compliance=(75 if p.core_owner==new_nid else 35) if conquered else 100
+        new_vp=self.get_vp(new_nid)
+        if old_n and new_n: self._log(f"⚔ {new_n.short} seizes {p.name} from {old_n.short}!","war")
+        if new_n and new_n.is_player:
+            m=(new_vp//50)-(old_vp//50)
+            if m>0:
+                b=m*5; new_n.pp=min(999,new_n.pp+b)
+                self._log(f"🏆 VP milestone! +{b} PP","win")
+        owns=[x for x in self.provinces if x.owner==old_nid]
+        if old_n and owns and not any(x.vp>=12 for x in owns):
+            self._log(f"🏳 {old_n.name} capitulates!","war")
+            for x in owns: x.owner=new_nid; x.compliance=35
+            old_n.at_war.clear()
+            if new_n: new_n.at_war=[x for x in new_n.at_war if x!=old_nid]
+
+    def declare_war(self,atk_id,def_id):
+        a=self.nations.get(atk_id); d=self.nations.get(def_id)
+        if not a or not d or def_id in a.at_war: return
+        a.at_war.append(def_id); d.at_war.append(atk_id)
+        for al in list(d.allies):
+            an=self.nations.get(al)
+            if an and atk_id not in an.at_war:
+                an.at_war.append(atk_id); a.at_war.append(al)
+                self._log(f"{an.name} enters the war!","war")
+        self._log(f"⚔ WAR DECLARED: {a.name} vs {d.name}!","war")
+
+    def attack_province(self,prov_id,atk_id):
+        p=next((x for x in self.provinces if x.id==prov_id),None)
+        if not p: return False
+        a=self.nations.get(atk_id); d=self.nations.get(p.owner)
+        if not a or not d: return False
+        if p.owner not in a.at_war: self._log("Declare war first!","event"); return False
+        TMOD={"plains":1.0,"forest":1.3,"mountain":1.6,"urban":1.4,"coast":1.1,"desert":0.9,"jungle":1.3,"marsh":1.2}
+        atk=(a.mil_fac*2.5+random.uniform(0,20))*(1+a.war_support/200)
+        defs=(d.mil_fac*2.0+random.uniform(0,15))*TMOD.get(p.terrain,1.0)*(1+(p.fort or 0)*0.1)
+        if atk>defs:
+            self.change_owner(prov_id,atk_id,conquered=True)
+            self._log(f"✔ {p.name} captured! (ATK:{atk:.0f} DEF:{defs:.0f})","win"); return True
+        self._log(f"✘ Assault on {p.name} repelled. ({atk:.0f} vs {defs:.0f})","war"); return False
+
+    def start_focus(self,nid,focus_id):
+        n=self.nations.get(nid)
+        if not n: return False
+        tree=self.focus_trees.get(nid,[])
+        f=next((x for x in tree if x.id==focus_id),None)
+        if not f: return False
+        if f.prereq and f.prereq not in n.completed_focuses:
+            self._log(f"Prerequisite '{f.prereq}' not completed.","event"); return False
+        if n.current_focus_id: self._log("Already researching a focus.","event"); return False
+        n.current_focus_id=focus_id; n.focus_progress_days=0
+        self._log(f"🎯 {n.short} starts focus: {f.name}","event"); return True
+
+    def _advance_focus(self,n):
+        if not n.current_focus_id: return
+        tree=self.focus_trees.get(n.id,[])
+        f=next((x for x in tree if x.id==n.current_focus_id),None)
+        if not f: n.current_focus_id=None; return
+        n.focus_progress_days+=7
+        if n.focus_progress_days>=f.days:
+            n.completed_focuses.append(f.id); n.current_focus_id=None; n.focus_progress_days=0
+            n.pp=min(999,n.pp+f.pp_bonus); n.stability=min(100,n.stability+f.stability_bonus)
+            n.war_support=min(100,n.war_support+f.war_support_bonus)
+            n.mil_fac+=f.mil_fac_bonus; n.civ_fac+=f.civ_fac_bonus
+            self._log(f"✅ Focus complete: {f.name}! +{f.pp_bonus} PP","win")
+
+    def appoint_advisor(self,nid,adv_id):
+        n=self.nations.get(nid)
+        if not n: return False
+        adv=next((a for a in ALL_ADVISORS if a.id==adv_id),None)
+        if not adv: return False
+        if adv_id in n.active_advisors: self._log("Advisor already appointed.","event"); return False
+        if n.pp<adv.cost_pp: self._log(f"Need {adv.cost_pp} PP for this advisor.","event"); return False
+        n.pp-=adv.cost_pp; n.active_advisors.append(adv_id); n.daily_pp_bonus+=adv.daily_pp
+        n.pp_per_day=self._calc_pp_rate(n)
+        self._log(f"👔 {adv.name} appointed. +{adv.daily_pp:.1f} PP/day","win"); return True
+
+    def _maybe_pp_event(self):
+        if self.pp_event_cooldown>0: self.pp_event_cooldown-=1; return
+        if random.random()<0.25:
+            ev=random.choice(PP_EVENTS); n=self.nations.get(self.player_nation)
+            self.pending_event={
+                "title":ev["title"],"body":ev["body"],
+                "accept_label":ev.get("accept_label","Accept"),
+                "decline_label":ev.get("decline_label","Decline"),
+                "on_accept":lambda:ev["on_accept"](n),
+                "on_decline":lambda:ev["on_decline"](n),
+            }
+            self.pp_event_cooldown=random.randint(4,8)
+
+    def advance_turn(self):
+        if self.pending_event: return
+        self.turn+=1; self.day+=7
+        if self.day>28: self.day=1; self.month+=1
+        if self.month>12: self.month=1; self.year+=1
+        pn=self.nations.get(self.player_nation)
+        if pn:
+            rate=self._calc_pp_rate(pn); pn.pp=min(999,pn.pp+rate*7); pn.pp_per_day=rate
+            pn.manpower=min(10000,pn.manpower+5+self.get_pc(self.player_nation)*0.4)
+            self._advance_focus(pn)
+        for nid,n in self.nations.items():
+            if nid==self.player_nation: continue
+            n.pp=min(999,n.pp+14); n.manpower=min(10000,n.manpower+3)
+            self._advance_focus(n)
+            if not n.current_focus_id:
+                tree=self.focus_trees.get(nid,[])
+                avail=[f for f in tree if f.id not in n.completed_focuses and
+                       (not f.prereq or f.prereq in n.completed_focuses)]
+                if avail: self.start_focus(nid,random.choice(avail).id)
+            if n.ideology=="Fascist" and not n.at_war and random.random()<0.04:
+                ts=[k for k in self.nations if k!=nid and k!=self.player_nation and k not in n.allies]
+                if ts:
+                    t=random.choice(ts); n.at_war.append(t)
+                    tn=self.nations.get(t)
+                    if tn: tn.at_war.append(nid)
+                    self._log(f"⚔ AI: {n.name} declares war on {self.nations.get(t,type('',(),{'name':t})).name}!","war")
+            if n.at_war:
+                eid=n.at_war[0]; ep=[p for p in self.provinces if p.owner==eid]
+                if ep and random.random()<0.35:
+                    tp=random.choice(ep); own=[p for p in self.provinces if p.owner==nid]
+                    adj=any(abs(op.x-tp.x)<=3 and abs(op.y-tp.y)<=2 for op in own)
+                    if adj or random.random()<0.15:
+                        a2=n.mil_fac*2.2+random.uniform(0,16)
+                        dn=self.nations.get(eid); d2=(dn.mil_fac*1.8 if dn else 4)+random.uniform(0,12)
+                        if a2>d2: self.change_owner(tp.id,nid,conquered=True)
+            for p in self.provinces:
+                if p.owner==nid and p.compliance<100: p.compliance=min(100,p.compliance+1)
+        if random.random()<0.15: self._log(*random.choice(self.FLAVOR))
+        self._maybe_pp_event()
+        if self.player_nation=="germany" and self.turn==8 and not self.danzig_done:
+            self.pending_event={
+                "title":"THE DANZIG ULTIMATUM",
+                "body":("The Wehrmacht stands ready. Issue the ultimatum to Poland: "
+                        "surrender Danzig and the Corridor — or face Fall Weiss. "
+                        "Britain and France watch nervously."),
+                "accept_label":"Issue Ultimatum  (+10 PP, peaceful transfer)",
+                "decline_label":"Refuse — Declare War  (begin Fall Weiss)",
+                "on_accept":self._danzig_accept,"on_decline":self._danzig_decline,
+            }
+
+    def _danzig_accept(self):
+        d=next((p for p in self.provinces if p.name=="Danzig"),None)
+        if d: self.change_owner(d.id,"germany",False)
+        n=self.nations.get("germany")
+        if n: n.pp=min(999,n.pp+10)
+        self._log("Poland cedes Danzig! The Corridor opens.","event"); self.danzig_done=True
+
+    def _danzig_decline(self):
+        self._log("Poland refuses! Fall Weiss commences!","war")
+        self.declare_war("germany","poland"); self.danzig_done=True
+
+
+# ─────────────────────────────────────────────────────────────────
+# SELECTION SCREEN
+# ─────────────────────────────────────────────────────────────────
+class SelectionScreen:
+    NATIONS=["germany","soviets","britain","france","usa","japan","italy"]
+    def __init__(self,screen):
+        self.screen=screen; self.nations=build_nations(); self.hover=None
+        self._cards={}; self._flags={nid:FlagRenderer.get(nid,80,52,self.nations[nid].color) for nid in self.NATIONS}
+        self.fnt_title=pygame.font.SysFont("georgia",32,bold=True)
+        self.fnt_sub  =pygame.font.SysFont("georgia",15)
+        self.fnt_name =pygame.font.SysFont("georgia",14,bold=True)
+        self.fnt_brief=pygame.font.SysFont("couriernew",10)
+        self.fnt_small=pygame.font.SysFont("georgia",11)
+        self.fnt_key  =pygame.font.SysFont("couriernew",12,bold=True)
+        self._layout()
+
+    def _layout(self):
+        sw,sh=self.screen.get_size(); cw,ch=330,112; cols=2
+        total_w=cols*cw+(cols-1)*12; sx=(sw-total_w)//2; sy=185
+        for i,nid in enumerate(self.NATIONS):
+            self._cards[nid]=pygame.Rect(sx+(i%cols)*(cw+12),sy+(i//cols)*(ch+10),cw,ch)
+
+    def handle(self,event):
+        if event.type==pygame.MOUSEMOTION:
+            self.hover=None
+            for nid,r in self._cards.items():
+                if r.collidepoint(event.pos): self.hover=nid; break
+        elif event.type==pygame.MOUSEBUTTONDOWN and event.button==1:
+            for nid,r in self._cards.items():
+                if r.collidepoint(event.pos): return nid
+        elif event.type==pygame.KEYDOWN:
+            kmap={pygame.K_1:0,pygame.K_2:1,pygame.K_3:2,pygame.K_4:3,pygame.K_5:4,pygame.K_6:5,pygame.K_7:6}
+            idx=kmap.get(event.key)
+            if idx is not None and idx<len(self.NATIONS): return self.NATIONS[idx]
+        return None
+
+    def draw(self):
+        sw,sh=self.screen.get_size(); self.screen.fill((8,6,4))
+        for x in range(0,sw,24): pygame.draw.line(self.screen,(18,14,10),(x,0),(x,sh),1)
+        for y in range(0,sh,24): pygame.draw.line(self.screen,(18,14,10),(0,y),(sw,y),1)
+        t1=self.fnt_title.render("IMPERIALISM 1936",True,(196,162,60))
+        t2=self.fnt_sub.render("Hearts of Iron Legacy  —  Choose Your Nation",True,(120,96,48))
+        self.screen.blit(t1,(sw//2-t1.get_width()//2,40))
+        self.screen.blit(t2,(sw//2-t2.get_width()//2,84))
+        pygame.draw.line(self.screen,(72,56,24),(sw//2-320,115),(sw//2+320,115),1)
+        for i,nid in enumerate(self.NATIONS):
+            r=self._cards[nid]; n=self.nations[nid]; hov=(nid==self.hover)
+            pygame.draw.rect(self.screen,(36,28,16) if hov else (24,18,10),r,border_radius=4)
+            pygame.draw.rect(self.screen,(130,104,44) if hov else (56,44,20),r,2,border_radius=4)
+            ks=self.fnt_key.render(str(i+1),True,(72,56,24)); self.screen.blit(ks,(r.x+6,r.y+6))
+            flag=self._flags[nid]; self.screen.blit(flag,(r.x+28,r.y+(r.h-flag.get_height())//2))
+            pygame.draw.rect(self.screen,n.color,(r.x+116,r.y+8,3,r.h-16))
+            ns=self.fnt_name.render(n.name,True,(224,200,140) if hov else (176,152,104))
+            self.screen.blit(ns,(r.x+126,r.y+12))
+            for li,ln in enumerate(n.brief.split(". ")[:2]):
+                bs=self.fnt_brief.render(ln+("." if li<1 else ""),True,(110,90,56))
+                self.screen.blit(bs,(r.x+126,r.y+34+li*15))
+            stats=f"Fac:{n.civ_fac}c/{n.mil_fac}m  MP:{n.manpower:,}  Stab:{n.stability}%"
+            ss=self.fnt_small.render(stats,True,(72,58,36)); self.screen.blit(ss,(r.x+126,r.y+78))
+        if self.hover:
+            n=self.nations[self.hover]
+            bx=pygame.Rect(sw//2-360,sh-96,720,72)
+            pygame.draw.rect(self.screen,(20,16,10),bx,border_radius=4)
+            pygame.draw.rect(self.screen,(64,50,24),bx,1,border_radius=4)
+            fs=self.fnt_sub.render(n.flavor,True,(168,134,76))
+            self.screen.blit(fs,(sw//2-fs.get_width()//2,bx.y+22))
+        hs=self.fnt_small.render("Click a card  or press 1–7  to begin your campaign",True,(56,44,24))
+        self.screen.blit(hs,(sw//2-hs.get_width()//2,sh-18))
+
+
+# ─────────────────────────────────────────────────────────────────
+# GAME SCREEN
+# ─────────────────────────────────────────────────────────────────
+class GameScreen:
+    PANEL_W=268; TOPBAR_H=40; BOTTOMBAR_H=30
+
+    def __init__(self,screen,gs):
+        self.screen=screen; self.gs=gs; sw,sh=screen.get_size()
+        self.map_rect=pygame.Rect(0,self.TOPBAR_H,sw-self.PANEL_W,sh-self.TOPBAR_H-self.BOTTOMBAR_H)
+        self.map_surf=pygame.Surface(self.map_rect.size)
+        self.renderer=MapRenderer(self.map_surf,gs.provinces,gs.nations)
+        self.fnt_ui  =pygame.font.SysFont("couriernew",11,bold=True)
+        self.fnt_sm  =pygame.font.SysFont("couriernew",10)
+        self.fnt_tiny=pygame.font.SysFont("couriernew",9)
+        self.fnt_med =pygame.font.SysFont("georgia",13,bold=True)
+        self.fnt_big =pygame.font.SysFont("georgia",18,bold=True)
+        self.mini_surf=pygame.Surface((130,72)); self._mini_dirty=True
+        self._drag=False; self._drag_start=(0,0); self._cam_start=(0.0,0.0)
+        pn=gs.nations.get(gs.player_nation)
+        self._pflag=FlagRenderer.get(gs.player_nation,48,30,pn.color if pn else (80,80,80))
+
+    def _redraw_mini(self):
+        self.mini_surf.fill(C_OCEAN_DEEP); mw,mh=self.mini_surf.get_size()
+        cw=max(1,mw//MAP_W); ch=max(1,mh//MAP_H)
+        for p in self.gs.provinces:
+            pygame.draw.rect(self.mini_surf,NATION_SOLID.get(p.owner,(60,60,60)),(p.x*cw,p.y*ch,cw+1,ch+1))
+        self._mini_dirty=False
+
+    def handle_event(self,event):
+        if self.gs.pending_event: return self._handle_modal(event)
+        if event.type==pygame.MOUSEWHEEL:
+            mx,my=pygame.mouse.get_pos()
+            if self.map_rect.collidepoint(mx,my):
+                lx,ly=mx-self.map_rect.x,my-self.map_rect.y
+                self.renderer.zoom_at(lx,ly,1.15 if event.y>0 else 1/1.15)
+        elif event.type==pygame.MOUSEBUTTONDOWN:
+            mx,my=event.pos
+            if self.map_rect.collidepoint(mx,my):
+                lx,ly=mx-self.map_rect.x,my-self.map_rect.y
+                if event.button==1: p=self.renderer.pick(lx,ly); self.renderer.selected=p; self._mini_dirty=True
+                elif event.button==3: self._drag=True; self._drag_start=(mx,my); self._cam_start=(self.renderer.cam_x,self.renderer.cam_y)
+        elif event.type==pygame.MOUSEBUTTONUP:
+            if event.button==3: self._drag=False
+        elif event.type==pygame.MOUSEMOTION:
+            if self._drag:
+                dx=self._drag_start[0]-event.pos[0]; dy=self._drag_start[1]-event.pos[1]
+                self.renderer.cam_x=self._cam_start[0]+dx; self.renderer.cam_y=self._cam_start[1]+dy
+        elif event.type==pygame.KEYDOWN:
+            k=event.key
+            if k==pygame.K_SPACE: self.gs.advance_turn(); self._mini_dirty=True
+            elif k==pygame.K_1: self.gs.map_view="political"
+            elif k==pygame.K_2: self.gs.map_view="terrain"
+            elif k==pygame.K_3: self.gs.map_view="resources"
+            elif k==pygame.K_w and self.renderer.selected:
+                self.gs.declare_war(self.gs.player_nation,self.renderer.selected.owner)
+            elif k==pygame.K_a and self.renderer.selected:
+                self.gs.attack_province(self.renderer.selected.id,self.gs.player_nation); self._mini_dirty=True
+            elif k==pygame.K_f:
+                pn=self.gs.nations.get(self.gs.player_nation)
+                if pn and pn.pp>=80: pn.pp-=80; pn.civ_fac+=1; self.gs._log(f"🏭 Factory built. Civ:{pn.civ_fac}","win")
+            elif k in(pygame.K_PLUS,pygame.K_EQUALS): self.renderer.zoom_at(self.screen.get_width()//2,self.screen.get_height()//2,1.2)
+            elif k==pygame.K_MINUS: self.renderer.zoom_at(self.screen.get_width()//2,self.screen.get_height()//2,1/1.2)
+
+    def _handle_modal(self,event):
+        ev=self.gs.pending_event
+        if not ev: return
+        if event.type==pygame.KEYDOWN:
+            if event.key in(pygame.K_RETURN,pygame.K_y): self.gs.pending_event=None; ev["on_accept"]()
+            elif event.key in(pygame.K_n,pygame.K_ESCAPE): self.gs.pending_event=None; ev["on_decline"]()
+        elif event.type==pygame.MOUSEBUTTONDOWN and event.button==1:
+            mr=self._modal_rect(); ay,dy=self._modal_btns(mr)
+            if ay.collidepoint(event.pos): self.gs.pending_event=None; ev["on_accept"]()
+            elif dy.collidepoint(event.pos): self.gs.pending_event=None; ev["on_decline"]()
+
+    def _modal_rect(self):
+        sw,sh=self.screen.get_size(); mw,mh=520,280
+        return pygame.Rect((sw-mw)//2,(sh-mh)//2,mw,mh)
+    def _modal_btns(self,mr):
+        bw,bh=200,32
+        return pygame.Rect(mr.x+30,mr.bottom-52,bw,bh),pygame.Rect(mr.x+260,mr.bottom-52,bw,bh)
+
+    def draw(self):
+        sw,sh=self.screen.get_size()
+        self.renderer.draw(self.gs.map_view,self.gs.player_nation)
+        self.screen.blit(self.map_surf,self.map_rect.topleft)
+        self._draw_topbar(sw); self._draw_panel(pygame.Rect(sw-self.PANEL_W,self.TOPBAR_H,self.PANEL_W,sh-self.TOPBAR_H-self.BOTTOMBAR_H))
+        self._draw_bottombar(sw,sh); self._draw_maptabs()
+        if self.gs.pending_event: self._draw_modal(sw,sh)
+
+    def _draw_topbar(self,sw):
+        pygame.draw.rect(self.screen,C_UI_BG,(0,0,sw,self.TOPBAR_H))
+        pygame.draw.line(self.screen,C_UI_BORDER,(0,self.TOPBAR_H-1),(sw,self.TOPBAR_H-1),2)
+        self.screen.blit(self._pflag,(4,5))
+        pn=self.gs.nations.get(self.gs.player_nation)
+        if not pn: return
+        x=58
+        def stat(label,val,col=C_UI_TEXT):
+            nonlocal x
+            ls=self.fnt_tiny.render(label+":",True,C_UI_DIM); vs=self.fnt_ui.render(str(val),True,col)
+            self.screen.blit(ls,(x,5)); self.screen.blit(vs,(x,18)); x+=max(ls.get_width(),vs.get_width())+12
+        stat("STAB",f"{pn.stability:.0f}%"); stat("FAC",f"{pn.civ_fac}c/{pn.mil_fac}m")
+        stat("MP",f"{pn.manpower:,.0f}",C_GREEN)
+        rate=self.gs._calc_pp_rate(pn); stat("PP",f"{pn.pp:.0f} (+{rate:.1f}/d)",C_UI_GOLD)
+        res=self.gs.get_res(self.gs.player_nation)
+        stat("OIL",res.get("oil",0),(200,180,80)); stat("STEEL",res.get("steel",0),(160,170,190))
+        stat("VP",self.gs.get_vp(self.gs.player_nation),(140,210,120))
+        date=f"{self.gs.day} {GameState.MONTHS[self.gs.month]}, {self.gs.year}  |  Turn {self.gs.turn}"
+        ds=self.fnt_ui.render(date,True,C_UI_GOLD); self.screen.blit(ds,(sw-ds.get_width()-8,14))
+
+    def _draw_maptabs(self):
+        views=[("POLITICAL","political"),("TERRAIN","terrain"),("RESOURCES","resources")]
+        x0=self.map_rect.x+6; y0=self.map_rect.y+6
+        for label,vid in views:
+            active=self.gs.map_view==vid
+            r=pygame.Rect(x0,y0,88,20)
+            pygame.draw.rect(self.screen,(44,36,18) if active else (16,12,8),r,border_radius=3)
+            pygame.draw.rect(self.screen,(120,96,40) if active else (50,40,18),r,1,border_radius=3)
+            ts=self.fnt_tiny.render(label,True,C_UI_GOLD if active else C_UI_DIM)
+            self.screen.blit(ts,(r.x+r.w//2-ts.get_width()//2,r.y+4)); x0+=94
+
+    def _draw_panel(self,r):
+        px,py,pw,ph=r.x,r.y,r.width,r.height
+        pygame.draw.rect(self.screen,(14,10,7),r)
+        pygame.draw.line(self.screen,C_UI_BORDER,(px,py),(px,py+ph),2)
+        y=py+6
+        def section(title):
+            nonlocal y
+            ts=self.fnt_med.render(title.upper(),True,(76,60,26)); self.screen.blit(ts,(px+6,y)); y+=18
+            pygame.draw.line(self.screen,(36,28,12),(px+4,y),(px+pw-4,y),1); y+=5
+        def kv(k,v,vc=C_UI_TEXT):
+            nonlocal y
+            ks=self.fnt_sm.render(k,True,C_UI_DIM); vs=self.fnt_sm.render(str(v),True,vc)
+            self.screen.blit(ks,(px+6,y)); self.screen.blit(vs,(px+pw-vs.get_width()-6,y)); y+=14
+
+        section("Province")
+        sel=self.renderer.selected
+        if sel:
+            n=self.gs.nations.get(sel.owner)
+            TICONS={"plains":"▬","forest":"♣","mountain":"▲","urban":"⌂","coast":"≋","desert":"∿","jungle":"✿","marsh":"≈"}
+            kv("Name",sel.name); kv("Owner",n.name if n else sel.owner,n.color if n else (80,80,80))
+            kv("Terrain",f"{TICONS.get(sel.terrain,'')} {sel.terrain}"); kv("VP",sel.vp,C_UI_GOLD)
+            kv("Compliance",f"{sel.compliance}%",C_GREEN if sel.compliance>70 else (200,100,60))
+            kv("Fort Lv.",sel.fort)
+            if sel.resources:
+                y+=3; rs=self.fnt_tiny.render("  ".join(f"{k}:{v}" for k,v in sel.resources.items() if v>0),True,(90,130,70))
+                self.screen.blit(rs,(px+6,y)); y+=13
+            y+=4; pn2=self.gs.nations.get(self.gs.player_nation)
+            atWar=pn2 and sel.owner in pn2.at_war
+            if sel.owner==self.gs.player_nation:   ht=self.fnt_tiny.render("[F] Factory  [A] Fortify",True,(60,100,60))
+            elif atWar:                             ht=self.fnt_tiny.render("[A] Assault province",True,(160,60,40))
+            else:                                   ht=self.fnt_tiny.render("[W] Declare war on owner",True,(110,80,40))
+            self.screen.blit(ht,(px+6,y)); y+=14
+        else:
+            ns=self.fnt_sm.render("Click map to select province",True,C_UI_DIM); self.screen.blit(ns,(px+6,y)); y+=18
+
+        # PP panel
+        y=max(y+8,py+200); section("Political Power")
+        pn=self.gs.nations.get(self.gs.player_nation)
+        if pn:
+            rate=self.gs._calc_pp_rate(pn)
+            kv("PP Balance",f"{pn.pp:.0f}",C_UI_GOLD)
+            kv("PP/day",f"+{rate:.2f}",C_GREEN)
+            kv("Advisors",len(pn.active_advisors))
+            if pn.current_focus_id:
+                tree=self.gs.focus_trees.get(self.gs.player_nation,[])
+                cf=next((f for f in tree if f.id==pn.current_focus_id),None)
+                if cf:
+                    prog=pn.focus_progress_days/cf.days; y+=3
+                    bw2=pw-16; bh2=8
+                    pygame.draw.rect(self.screen,(24,18,8),(px+8,y,bw2,bh2))
+                    pygame.draw.rect(self.screen,C_GREEN,(px+8,y,int(bw2*prog),bh2))
+                    pygame.draw.rect(self.screen,C_UI_BORDER,(px+8,y,bw2,bh2),1); y+=bh2+3
+                    fn=self.fnt_tiny.render(f"Focus: {cf.name} ({pn.focus_progress_days}/{cf.days}d)",True,C_UI_GOLD)
+                    self.screen.blit(fn,(px+6,y)); y+=13
+            else:
+                ns=self.fnt_tiny.render("No focus active",True,C_UI_DIM); self.screen.blit(ns,(px+6,y)); y+=13
+
+        # Nation rankings
+        y=max(y+8,py+340); section("World Rankings")
+        for nn in sorted(self.gs.nations.values(),key=lambda n:self.gs.get_vp(n.id),reverse=True)[:10]:
+            if y>r.bottom-120: break
+            vp=self.gs.get_vp(nn.id); pc=self.gs.get_pc(nn.id); war=" ⚔" if nn.at_war else ""
+            col=C_UI_GOLD if nn.id==self.gs.player_nation else C_UI_TEXT
+            pygame.draw.rect(self.screen,nn.color,(px+6,y+2,10,10))
+            ls=self.fnt_sm.render(f"{nn.short}{war}  {vp}vp {pc}p",True,col)
+            self.screen.blit(ls,(px+20,y)); y+=14
+
+        # Minimap
+        mini_y=r.bottom-72-12
+        if mini_y>y+4:
+            if self._mini_dirty: self._redraw_mini()
+            mx2=px+(pw-130)//2
+            self.screen.blit(self.mini_surf,(mx2,mini_y))
+            pygame.draw.rect(self.screen,C_UI_BORDER,(mx2,mini_y,130,72),1)
+
+        # Log
+        log_h=110; log_r=pygame.Rect(px,r.bottom-log_h,pw,log_h)
+        pygame.draw.rect(self.screen,(10,8,5),log_r)
+        pygame.draw.line(self.screen,C_UI_BORDER,(px,log_r.y),(px+pw,log_r.y),1)
+        LOG_COLS={"war":(200,80,60),"win":(80,180,80),"event":(200,160,60),"default":(100,90,70)}
+        ly=log_r.y+4
+        for msg,cls in self.gs.log[:8]:
+            if ly>log_r.bottom-12: break
+            self.screen.blit(self.fnt_tiny.render(msg[:46],True,LOG_COLS.get(cls,LOG_COLS["default"])),(px+4,ly)); ly+=12
+
+    def _draw_bottombar(self,sw,sh):
+        pygame.draw.rect(self.screen,C_UI_BG,(0,sh-self.BOTTOMBAR_H,sw,self.BOTTOMBAR_H))
+        pygame.draw.line(self.screen,C_UI_BORDER,(0,sh-self.BOTTOMBAR_H),(sw,sh-self.BOTTOMBAR_H),2)
+        hints=[("[SPACE] Next Turn",C_UI_GOLD),("[1/2/3] Map View",C_UI_DIM),("[W] Declare War",(180,80,60)),
+               ("[A] Attack Province",(180,80,60)),("[F] Build Factory",(80,160,80)),("[+/-] Zoom",C_UI_DIM),("[RMB Drag] Pan",C_UI_DIM)]
+        x2=10
+        for lbl,col in hints:
+            s=self.fnt_sm.render(lbl,True,col); self.screen.blit(s,(x2,sh-self.BOTTOMBAR_H+9)); x2+=s.get_width()+18
+
+    def _draw_modal(self,sw,sh):
+        ev=self.gs.pending_event
+        if not ev: return
+        dim=pygame.Surface((sw,sh),pygame.SRCALPHA); dim.fill((0,0,0,170)); self.screen.blit(dim,(0,0))
+        mr=self._modal_rect()
+        pygame.draw.rect(self.screen,(22,16,10),mr,border_radius=6)
+        pygame.draw.rect(self.screen,C_UI_BORDER,mr,2,border_radius=6)
+        pygame.draw.rect(self.screen,(38,28,16),(mr.x,mr.y,mr.w,42),border_radius=6)
+        ts=self.fnt_big.render(ev["title"],True,C_UI_GOLD); self.screen.blit(ts,(mr.x+14,mr.y+10))
+        words=ev["body"].split(); lines=[]; line=[]
+        for w in words:
+            test=" ".join(line+[w])
+            if self.fnt_med.size(test)[0]>mr.w-28: lines.append(" ".join(line)); line=[w]
+            else: line.append(w)
+        if line: lines.append(" ".join(line))
+        by=mr.y+52
+        for ln in lines:
+            ls=self.fnt_med.render(ln,True,(176,142,84)); self.screen.blit(ls,(mr.x+14,by)); by+=20
+        ay,dy=self._modal_btns(mr)
+        pygame.draw.rect(self.screen,(24,50,24),ay,border_radius=4)
+        pygame.draw.rect(self.screen,(50,110,50),ay,2,border_radius=4)
+        at=self.fnt_sm.render(ev.get("accept_label","Accept")[:36],True,(90,210,90)); self.screen.blit(at,(ay.x+6,ay.y+9))
+        pygame.draw.rect(self.screen,(50,22,16),dy,border_radius=4)
+        pygame.draw.rect(self.screen,(110,50,36),dy,2,border_radius=4)
+        dt=self.fnt_sm.render(ev.get("decline_label","Decline")[:36],True,(210,90,70)); self.screen.blit(dt,(dy.x+6,dy.y+9))
+        hs=self.fnt_tiny.render("Press Y / N  or click",True,C_UI_DIM)
+        self.screen.blit(hs,(mr.x+mr.w//2-hs.get_width()//2,mr.bottom-18))
+
+
+# ─────────────────────────────────────────────────────────────────
+# MAIN
+# ─────────────────────────────────────────────────────────────────
+def main():
+    screen=pygame.display.set_mode((SCREEN_W,SCREEN_H),pygame.RESIZABLE)
+    pygame.display.set_caption("Imperialism 1936 — Hearts of Iron Legacy")
+    clock=pygame.time.Clock()
+
+    sel=SelectionScreen(screen); chosen=None
+    while not chosen:
+        for ev in pygame.event.get():
+            if ev.type==pygame.QUIT: pygame.quit(); sys.exit()
+            if ev.type==pygame.VIDEORESIZE: screen=pygame.display.set_mode(ev.size,pygame.RESIZABLE); sel.screen=screen
+            r=sel.handle(ev)
+            if r: chosen=r
+        sel.draw(); pygame.display.flip(); clock.tick(FPS)
+
+    gs=GameState(chosen); game=GameScreen(screen,gs)
+    while True:
+        for ev in pygame.event.get():
+            if ev.type==pygame.QUIT: pygame.quit(); sys.exit()
+            if ev.type==pygame.VIDEORESIZE: screen=pygame.display.set_mode(ev.size,pygame.RESIZABLE); game=GameScreen(screen,gs)
+            game.handle_event(ev)
+        game.draw(); pygame.display.flip(); clock.tick(FPS)
+
+if __name__=="__main__":
+    main()
